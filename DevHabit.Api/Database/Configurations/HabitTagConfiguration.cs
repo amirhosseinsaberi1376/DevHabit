@@ -17,5 +17,8 @@ public sealed class HabitTagConfiguration : IEntityTypeConfiguration<HabitTag>
         builder.HasOne<Habit>()
             .WithMany(h => h.HabitTags)
             .HasForeignKey(ht => ht.HabitId);
+           
     }
 }
+
+
