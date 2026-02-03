@@ -15,10 +15,23 @@ namespace DevHabit.Api.Controllers;
 public sealed class HabitsController(ApplicationDbContext dbContext): ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<HabitsCollectionDto>> GetHabits()
+    public async Task<ActionResult<HabitsCollectionDto>> GetHabits(
+      [FromQuery] HabitQueryParameters queryParameters
+        )
     {
-        List<HabitDto> habits = await dbContext
-            .Habits
+        queryParameters.Search ??= queryParameters.Search?.Trim().ToLower();
+
+        IQueryable<Habit> query = dbContext.Habits;
+
+        if(!string.IsNullOrWhiteSpace(queryParameters.Search))
+        {
+            query = query.Where(h => h.Name.ToLower().Contains(queryParameters.Search) ||
+                                     h.Description != null && h.Description.ToLower().Contains(queryParameters.Search));
+        }
+
+        List<HabitDto> habits = await query
+            .Where(h => queryParameters.Type == null || h.Type == queryParameters.Type)
+            .Where(h => queryParameters.Status == null || h.Status == queryParameters.Status)
             .Select(HabitQueries.ProjectToDto())
             .ToListAsync();
 
@@ -48,12 +61,7 @@ public sealed class HabitsController(ApplicationDbContext dbContext): Controller
     [HttpPost]
     public async Task<ActionResult<HabitDto>> CreateHabit(CreateHabitDto createHabitDto, IValidator<CreateHabitDto> validator)
     {
-        ValidationResult validationResult = await validator.ValidateAsync(createHabitDto);
-
-        if(!validationResult.IsValid)
-        {
-            return BadRequest(validationResult.ToDictionary());
-        }
+        await validator.ValidateAndThrowAsync(createHabitDto);
 
 
         Habit habit = createHabitDto.ToEntity();
