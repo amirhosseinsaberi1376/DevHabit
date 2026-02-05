@@ -1,7 +1,9 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Linq.Expressions;
+using System.Runtime.InteropServices;
 using DevHabit.Api.Database;
 using DevHabit.Api.DTOs.Habits;
 using DevHabit.Api.Entities;
+using DevHabit.Api.Services.Sorting;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.AspNetCore.JsonPatch;
@@ -16,10 +18,13 @@ public sealed class HabitsController(ApplicationDbContext dbContext): Controller
 {
     [HttpGet]
     public async Task<ActionResult<HabitsCollectionDto>> GetHabits(
-      [FromQuery] HabitQueryParameters queryParameters
+      [FromQuery] HabitQueryParameters queryParameters,
+      SortMappingProvider sortMappingProvider
         )
     {
         queryParameters.Search ??= queryParameters.Search?.Trim().ToLower();
+
+        SortMapping[] sortMappings = sortMappingProvider.GetMappings<HabitDto, Habit>();
 
         IQueryable<Habit> query = dbContext.Habits;
 
@@ -29,9 +34,12 @@ public sealed class HabitsController(ApplicationDbContext dbContext): Controller
                                      h.Description != null && h.Description.ToLower().Contains(queryParameters.Search));
         }
 
+       
+
         List<HabitDto> habits = await query
             .Where(h => queryParameters.Type == null || h.Type == queryParameters.Type)
             .Where(h => queryParameters.Status == null || h.Status == queryParameters.Status)
+            .ApplySort(queryParameters.Sort, sortMappings)
             .Select(HabitQueries.ProjectToDto())
             .ToListAsync();
 

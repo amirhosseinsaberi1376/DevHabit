@@ -9,4 +9,5 @@ public sealed record HabitQueryParameters
     public string? Search { get; set; }
     public HabitType? Type {get; set;}
     public HabitStatus? Status { get; set; }
+    public string? Sort { get; set; }
 }
