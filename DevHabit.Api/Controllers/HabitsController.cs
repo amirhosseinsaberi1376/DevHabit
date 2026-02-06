@@ -1,6 +1,7 @@
 ﻿using System.Dynamic;
 using System.Linq.Expressions;
 using System.Runtime.InteropServices;
+using Asp.Versioning;
 using DevHabit.Api.Database;
 using DevHabit.Api.DTOs.Common;
 using DevHabit.Api.DTOs.Habits;
@@ -17,6 +18,7 @@ namespace DevHabit.Api.Controllers;
 
 [ApiController]
 [Route("habits")]
+[ApiVersion(1.0)]
 public sealed class HabitsController(ApplicationDbContext dbContext, LinkService linkService): ControllerBase
 {
     [HttpGet]
@@ -53,23 +55,33 @@ public sealed class HabitsController(ApplicationDbContext dbContext, LinkService
             .Take(queryParameters.PageSize)
             .ToListAsync();
 
+        bool includeLinks = queryParameters.Accept == CustomMediaTypeNames.Application.HateoasJson;
+
         var paginationResult = new PaginationResult<ExpandoObject>
         {
             Items = dataShapingService.ShapeCollectionData(habits,
             queryParameters.Fields,
-            h => CreateLinksForHabit(h.Id, queryParameters.Fields)),
+            includeLinks ? h => CreateLinksForHabit(h.Id, queryParameters.Fields): null),
             Page = queryParameters.Page,
             PageSize = queryParameters.PageSize,
             TotalCount = totalCount,
         };
 
+        if(includeLinks)
+        {
         paginationResult.Links = CreateLinksForHabits(queryParameters, paginationResult.HasNextPage, paginationResult.HasPreviousPage);
+        }
 
         return Ok(paginationResult);
     }
 
     [HttpGet("{id}")]
-    public async Task<ActionResult> GetHabit(string id, string? fields, DataShapingService dataShapingService)
+    [MapToApiVersion(1.0)]
+    public async Task<ActionResult> GetHabit(string id,
+        string? fields,
+        [FromHeader(Name ="Accept")]
+        string? accept,
+        DataShapingService dataShapingService)
     {
         if(!dataShapingService.Validate<HabitDto>(fields))
         {
@@ -89,9 +101,57 @@ public sealed class HabitsController(ApplicationDbContext dbContext, LinkService
 
         ExpandoObject shapedHabitDto = dataShapingService.ShapeData(habit, fields);
 
-        List<LinkDto> links = CreateLinksForHabit(id, fields);
+        bool includeLinks = accept == CustomMediaTypeNames.Application.HateoasJson;
 
-        shapedHabitDto.TryAdd("links", links);
+        if (includeLinks)
+        {
+
+            List<LinkDto> links = CreateLinksForHabit(id, fields);
+
+            shapedHabitDto.TryAdd("links", links);
+
+        }
+
+        return Ok(shapedHabitDto);
+
+    }
+
+    [HttpGet("{id}")]
+    [ApiVersion(2.0)]
+    public async Task<ActionResult> GetHabitV2(string id,
+        string? fields,
+        [FromHeader(Name ="Accept")]
+        string? accept,
+        DataShapingService dataShapingService)
+    {
+        if (!dataShapingService.Validate<HabitDto>(fields))
+        {
+            return Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                detail: "Invalid fields provided"
+                );
+        }
+
+        HabitWithTagsDtoV2? habit = await dbContext.Habits.Where(h => h.Id == id)
+            .Select(HabitQueries.ProjectWithTagsToDtoV2()).FirstOrDefaultAsync();
+
+        if (habit is null)
+        {
+            return NotFound();
+        }
+
+        ExpandoObject shapedHabitDto = dataShapingService.ShapeData(habit, fields);
+
+        bool includeLinks = accept == CustomMediaTypeNames.Application.HateoasJson;
+
+        if (includeLinks)
+        {
+
+            List<LinkDto> links = CreateLinksForHabit(id, fields);
+
+            shapedHabitDto.TryAdd("links", links);
+
+        }
 
         return Ok(shapedHabitDto);
 

@@ -19,15 +19,11 @@ using OpenTelemetry.Trace;
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
 
-builder.AddControllers()
+builder.AddApiServices()
        .AddErrorHandling()
        .AddDatabase()
        .AddObservibility()
        .AddApplicationServices();
-
-
-
-
 
 WebApplication app = builder.Build();
 
