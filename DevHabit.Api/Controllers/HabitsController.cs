@@ -1,8 +1,11 @@
-﻿using System.Linq.Expressions;
+﻿using System.Dynamic;
+using System.Linq.Expressions;
 using System.Runtime.InteropServices;
 using DevHabit.Api.Database;
+using DevHabit.Api.DTOs.Common;
 using DevHabit.Api.DTOs.Habits;
 using DevHabit.Api.Entities;
+using DevHabit.Api.Services;
 using DevHabit.Api.Services.Sorting;
 using FluentValidation;
 using FluentValidation.Results;
@@ -14,46 +17,68 @@ namespace DevHabit.Api.Controllers;
 
 [ApiController]
 [Route("habits")]
-public sealed class HabitsController(ApplicationDbContext dbContext): ControllerBase
+public sealed class HabitsController(ApplicationDbContext dbContext, LinkService linkService): ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<HabitsCollectionDto>> GetHabits(
+    public async Task<ActionResult> GetHabits(
       [FromQuery] HabitQueryParameters queryParameters,
-      SortMappingProvider sortMappingProvider
+      SortMappingProvider sortMappingProvider,
+      DataShapingService dataShapingService
         )
     {
+        if(!dataShapingService.Validate<HabitWithTagsDto>(queryParameters.Fields))
+        {
+            return Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                detail: "The provided data shaping fields aren't valid"
+                );
+        }
+
         queryParameters.Search ??= queryParameters.Search?.Trim().ToLower();
 
         SortMapping[] sortMappings = sortMappingProvider.GetMappings<HabitDto, Habit>();
 
-        IQueryable<Habit> query = dbContext.Habits;
-
-        if(!string.IsNullOrWhiteSpace(queryParameters.Search))
-        {
-            query = query.Where(h => h.Name.ToLower().Contains(queryParameters.Search) ||
-                                     h.Description != null && h.Description.ToLower().Contains(queryParameters.Search));
-        }
-
-       
-
-        List<HabitDto> habits = await query
+        IQueryable<HabitDto> habitsQuery = dbContext.Habits
+            .Where(h => queryParameters.Search == null || h.Name.ToLower().Contains(queryParameters.Search)
+            || h.Description != null && h.Description.ToLower().Contains(queryParameters.Search))
             .Where(h => queryParameters.Type == null || h.Type == queryParameters.Type)
             .Where(h => queryParameters.Status == null || h.Status == queryParameters.Status)
             .ApplySort(queryParameters.Sort, sortMappings)
-            .Select(HabitQueries.ProjectToDto())
+            .Select(HabitQueries.ProjectToDto());
+
+        int totalCount = await habitsQuery.CountAsync();
+
+        List<HabitDto> habits = await habitsQuery
+            .Skip((queryParameters.Page - 1) * queryParameters.PageSize)
+            .Take(queryParameters.PageSize)
             .ToListAsync();
 
-        var habitsCollectionDto = new HabitsCollectionDto
+        var paginationResult = new PaginationResult<ExpandoObject>
         {
-            Data = habits
+            Items = dataShapingService.ShapeCollectionData(habits,
+            queryParameters.Fields,
+            h => CreateLinksForHabit(h.Id, queryParameters.Fields)),
+            Page = queryParameters.Page,
+            PageSize = queryParameters.PageSize,
+            TotalCount = totalCount,
         };
 
-        return Ok(habitsCollectionDto);
+        paginationResult.Links = CreateLinksForHabits(queryParameters, paginationResult.HasNextPage, paginationResult.HasPreviousPage);
+
+        return Ok(paginationResult);
     }
 
     [HttpGet("{id}")]
-    public async Task<ActionResult<HabitWithTagsDto>> GetHabit(string id)
+    public async Task<ActionResult> GetHabit(string id, string? fields, DataShapingService dataShapingService)
     {
+        if(!dataShapingService.Validate<HabitDto>(fields))
+        {
+            return Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                detail: "Invalid fields provided"
+                );
+        }
+
         HabitWithTagsDto? habit = await dbContext.Habits.Where(h => h.Id == id)
             .Select(HabitQueries.ProjectWithTagsToDto()).FirstOrDefaultAsync();
 
@@ -62,7 +87,13 @@ public sealed class HabitsController(ApplicationDbContext dbContext): Controller
             return NotFound();
         }
 
-        return Ok(habit);
+        ExpandoObject shapedHabitDto = dataShapingService.ShapeData(habit, fields);
+
+        List<LinkDto> links = CreateLinksForHabit(id, fields);
+
+        shapedHabitDto.TryAdd("links", links);
+
+        return Ok(shapedHabitDto);
 
     }
 
@@ -79,6 +110,7 @@ public sealed class HabitsController(ApplicationDbContext dbContext): Controller
         await dbContext.SaveChangesAsync();
 
         HabitDto habitDto = habit.ToDto();
+        habitDto.Links = CreateLinksForHabit(habit.Id, null);
 
         return CreatedAtAction(nameof(GetHabit), new { id = habitDto.Id }, habitDto);
     }
@@ -143,5 +175,65 @@ public sealed class HabitsController(ApplicationDbContext dbContext): Controller
         await dbContext.SaveChangesAsync();
 
         return NoContent();
+    }
+
+    private List<LinkDto> CreateLinksForHabits(HabitQueryParameters parameters, bool hasNextPage, bool hasPreviousPage)
+    {
+        List<LinkDto> links = [
+               linkService.Create(nameof(GetHabits), "self", HttpMethods.Get,new {
+                page = parameters.Page,
+                pageSize = parameters.PageSize,
+                fields = parameters.Fields,
+                q = parameters.Search,
+                sort = parameters.Sort,
+                type = parameters.Type,
+                status = parameters.Status
+               }),
+                linkService.Create(nameof(CreateHabit), "create", HttpMethods.Post)
+            ];
+        if(hasNextPage)
+        {
+            links.Add(linkService.Create(nameof(GetHabits), "next-page", HttpMethods.Get, new
+            {
+                page = parameters.Page + 1,
+                pageSize = parameters.PageSize,
+                fields = parameters.Fields,
+                q = parameters.Search,
+                sort = parameters.Sort,
+                type = parameters.Type,
+                status = parameters.Status
+            }));
+        }
+
+        if(hasPreviousPage)
+        {
+            links.Add(
+                linkService.Create(nameof(GetHabits), "previous-page", HttpMethods.Get, new
+                {
+                    page = parameters.Page - 1,
+                    pageSize = parameters.PageSize,
+                    fields = parameters.Fields,
+                    q = parameters.Search,
+                    sort = parameters.Sort,
+                    type = parameters.Type,
+                    status = parameters.Status
+                })
+                );
+        }
+
+        return links;
+    }
+
+    private List<LinkDto> CreateLinksForHabit(string id, string? fields)
+    {
+        List<LinkDto> links = [
+        linkService.Create(nameof(GetHabit), "self", HttpMethods.Get, new {id, fields}),
+            linkService.Create(nameof(UpdateHabit), "update", HttpMethods.Put, new {id}),
+            linkService.Create(nameof(PatchHabit), "patch", HttpMethods.Patch, new {id}),
+            linkService.Create(nameof(DeleteHabit), "delete", HttpMethods.Delete, new {id}),
+            linkService.Create(nameof(HabitTagsController.UpsertHabitTags), "upsert-tags", HttpMethods.Put,new {HabitId = id}, "HabitTags")
+        ];
+
+        return links;
     }
 }

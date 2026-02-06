@@ -1,4 +1,5 @@
 ﻿using DevHabit.Api.Database;
+using DevHabit.Api.DTOs.Common;
 using DevHabit.Api.DTOs.Habits;
 using DevHabit.Api.DTOs.Tags;
 using DevHabit.Api.Entities;
@@ -22,12 +23,12 @@ public sealed class TagsController(ApplicationDbContext dbContext) : ControllerB
             .Select(TagQueries.ProjectToDto())
             .ToListAsync();
 
-        var habitsCollectionDto = new TagsCollectionDto
+        var tagsCollectionDto = new PaginationResult<TagDto>
         {
-            Data = tags
+            Items = tags
         };
 
-        return Ok(habitsCollectionDto);
+        return Ok(tagsCollectionDto);
     }
 
     [HttpGet("{id}")]
